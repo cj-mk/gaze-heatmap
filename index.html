@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Gaze Heatmap — webcam eye tracking in the browser</title>
-  <meta name="description" content="Calibrate a webcam eye tracker in your browser, read a passage, and see a heatmap of where your eyes went. Nothing leaves your device." />
+  <meta name="description" content="Calibrate a webcam eye tracker in your browser, read a passage or look at an image, and see a heatmap of where your eyes went. Nothing leaves your device." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E👁%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -14,15 +14,20 @@
     <div class="card">
       <p class="eyebrow">Webcam eye tracking · runs entirely in your browser</p>
       <h1 id="intro-title">Gaze Heatmap</h1>
-      <p class="lede">Look at nine dots to calibrate, read a short passage, then see a heatmap of where your eyes actually went — fixations, re-reads and all.</p>
+      <p class="lede">Look at a few dots to calibrate, then read a passage or look at any image, and see a heatmap of where your eyes actually went.</p>
       <ul class="tips">
-        <li>Sit about an arm's length from the screen, face evenly lit (no bright window behind you).</li>
-        <li>Keep your head still during calibration and reading — move only your eyes.</li>
+        <li>Sit about an arm's length away, face evenly lit (no bright window behind you). Glasses are fine; avoid screen glare on them.</li>
+        <li>Small head movements are compensated. The guide in the corner tells you if you drift too far.</li>
         <li><strong>Privacy:</strong> video is processed on your device and never uploaded. Nothing is stored.</li>
       </ul>
+      <div class="settings">
+        <label for="screen-size">Screen size</label>
+        <select id="screen-size"></select>
+        <span class="hint">Used to convert between centimetres and pixels. A rough guess is fine.</span>
+      </div>
       <div class="actions">
         <button id="btn-webcam" class="primary">Start with webcam</button>
-        <button id="btn-sim">Try without a camera (simulated)</button>
+        <button id="btn-sim">Try without a camera (simulated face)</button>
       </div>
       <p id="intro-status" class="status" role="status" aria-live="polite"></p>
     </div>
@@ -37,15 +42,16 @@
         <canvas id="overlay" aria-label="Detected eye landmarks"></canvas>
       </div>
       <p id="face-status" class="status" role="status" aria-live="polite">Looking for your face…</p>
+      <p class="hint">Get comfortable first: sit where you'll stay for the test. Calibration takes about 40 seconds.</p>
       <div class="actions">
         <button id="btn-calibrate" class="primary" disabled>Begin calibration</button>
       </div>
     </div>
   </section>
 
-  <!-- 3. Calibration -->
+  <!-- 3. Calibration / validation / drift-check dots -->
   <section id="calib" class="screen fullscreen" aria-label="Calibration">
-    <div id="calib-msg" class="calib-msg">Follow the dot with your eyes. Keep your head still.</div>
+    <div id="calib-msg" class="calib-msg">Look at each dot until it shrinks away. Move only your eyes.</div>
     <div id="dot" class="dot" aria-hidden="true"></div>
     <div id="calib-progress" class="calib-progress" aria-live="polite"></div>
   </section>
@@ -55,33 +61,38 @@
     <div class="card wide">
       <h2 id="report-title">Calibration accuracy</h2>
       <div class="report-grid">
-        <canvas id="cv-canvas" aria-label="Cross-validation: each target and where the model predicted it when that target was held out"></canvas>
+        <canvas id="cv-canvas" aria-label="Calibration dots, cross-validated predictions and validation results"></canvas>
         <dl id="cv-stats" class="stats"></dl>
       </div>
-      <p class="hint">Each circle is a calibration dot. The cross shows where the model put your gaze for that dot <em>when it was left out of training</em> — an honest estimate of accuracy elsewhere on screen.</p>
-      <label class="toggle"><input type="checkbox" id="live-dot" /> Show live gaze dot (look around to test it)</label>
+      <p class="hint"><span class="key-ring"></span> calibration dot · <span class="key-x"></span> where the model put it when that dot was left out of training · <span class="key-val"></span> validation dot (never used for training) with its error line.</p>
+      <label class="toggle"><input type="checkbox" id="live-dot" /> Show live gaze dot. While it's on, <strong>click on things while looking at them</strong> to fine-tune the calibration.</label>
+      <p id="correction-count" class="hint"></p>
       <div class="actions">
         <button id="btn-recal">Recalibrate</button>
-        <button id="btn-read" class="primary">Start reading test</button>
+        <button id="btn-read" class="primary">Reading test</button>
+        <label class="button-like" for="image-input">Test your own image…</label>
+        <input type="file" id="image-input" accept="image/*" hidden />
       </div>
     </div>
   </section>
 
-  <!-- 5 + 6. Reading test and heatmap share the same article so coordinates line up -->
-  <section id="reader" class="screen" aria-label="Reading test">
+  <!-- 5 + 6. Stimulus (text or image) and the heatmap share one container so coordinates line up -->
+  <section id="reader" class="screen" aria-label="Viewing test">
     <div class="reader-bar">
       <span id="reader-instructions">Read the passage at your normal pace. Press <kbd>Space</kbd> or click Done when finished.</span>
       <label class="toggle small"><input type="checkbox" id="reader-dot" /> show gaze dot</label>
       <button id="btn-done" class="primary">Done</button>
     </div>
-    <div class="article-wrap">
+    <div class="article-wrap" id="stimulus">
       <article id="article">
         <h2>How your eyes really read</h2>
         <p>It feels as if your eyes slide smoothly along each line, but they don't. Reading is a series of quick jumps called saccades, each lasting a few hundredths of a second, separated by short pauses called fixations. Almost all of the information you take in arrives during those pauses; while the eye is moving, the brain largely ignores the blurred input.</p>
         <p>A typical fixation lasts around a quarter of a second, and a typical jump covers seven or eight letters. Short, predictable words such as "the" are often skipped completely, while long or unusual words attract longer looks. Roughly one jump in seven goes backwards: a regression, where the reader returns to something they did not fully take in the first time.</p>
         <p>At the end of each line the eye makes a long return sweep to the start of the next, and often lands slightly short, needing a small correction. Because of all this, a heatmap of a careful reader looks less like a highlighter stroke and more like a string of beads, with the brightest beads sitting on the words that made the reader work hardest.</p>
       </article>
+      <img id="stimulus-img" alt="Your uploaded image" hidden />
       <canvas id="heat" aria-hidden="true"></canvas>
+      <div id="drift-dot" class="dot drift" hidden aria-hidden="true"></div>
     </div>
     <div id="results" class="results" hidden>
       <dl id="read-stats" class="stats"></dl>
@@ -90,13 +101,30 @@
         <label class="toggle"><input type="checkbox" id="show-fix" /> fixations</label>
         <label class="toggle"><input type="checkbox" id="show-path" /> scanpath</label>
       </div>
+      <div class="replay" role="group" aria-label="Replay">
+        <button id="btn-play" aria-label="Replay gaze">▶ Replay</button>
+        <input type="range" id="scrub" min="0" max="1000" value="1000" aria-label="Replay position" />
+        <span id="scrub-time" class="hint">—</span>
+      </div>
       <div class="actions">
         <button id="btn-download">Download gaze data (JSON)</button>
-        <button id="btn-again">Read again</button>
+        <button id="btn-again">Again</button>
+        <label class="button-like" for="image-input">Try another image…</label>
         <button id="btn-recal2">Recalibrate</button>
       </div>
     </div>
   </section>
+
+  <!-- Head-position guide -->
+  <aside id="head-guide" class="head-guide" hidden aria-live="polite">
+    <canvas id="head-canvas" width="132" height="96" aria-hidden="true"></canvas>
+    <div id="head-text">Head position</div>
+  </aside>
+
+  <aside id="sim-help" class="sim-help" hidden>
+    <strong>Simulated face</strong>: its eyes follow your mouse.<br />
+    Move its head: <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> slide · <kbd>W</kbd>/<kbd>S</kbd> lean in/back · <kbd>A</kbd>/<kbd>D</kbd> turn · <kbd>R</kbd>/<kbd>F</kbd> nod · <kbd>0</kbd> reset
+  </aside>
 
   <div id="gaze-dot" class="gaze-dot" hidden aria-hidden="true"></div>
 

@@ -1,11 +1,12 @@
 {
   "name": "gaze-heatmap",
-  "version": "1.0.0",
-  "description": "Webcam eye tracking in the browser: calibration by ridge regression, fixation detection and reading heatmaps.",
+  "version": "2.0.0",
+  "description": "Webcam eye tracking in the browser: 3-D head pose, ridge-regressed gaze rays, fixation detection and heatmaps.",
   "type": "module",
   "private": true,
   "scripts": {
     "test": "node --test",
+    "bench": "node bench/benchmark.mjs && node bench/chart.mjs",
     "serve": "python3 -m http.server 8000"
   },
   "license": "MIT"

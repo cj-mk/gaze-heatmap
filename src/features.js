@@ -1,79 +1,106 @@
-// Turn MediaPipe's 478 face landmarks into a small gaze feature vector.
+// Eye-in-head features from MediaPipe's 478 face landmarks.
 //
-// The idea: where the iris sits inside the eye opening tells us (roughly) which
-// direction the eye is pointing, and where the head is / how it's turned tells us
-// where that direction lands on the screen. The calibration step (calibration.js)
-// learns the mapping from these features to screen pixels.
+// Where the iris sits inside the eye opening tells us how the eye is rotated relative to the
+// head. Measuring it in the eye's own frame (along the line between the eye corners) and in
+// units of eye width makes it unaffected by distance to the camera and by head roll. Head
+// position and orientation are handled separately, geometrically (headpose.js, gazemodel.js).
 
-// Landmark indices for MediaPipe FaceLandmarker (478-point model with irises).
-// "Image-left" means the eye that appears on the left of the (un-mirrored) camera image,
-// i.e. the subject's right eye.
 export const LM = {
-  imageLeftEye: { corner1: 33, corner2: 133, top: 159, bottom: 145, iris: 468 },
-  imageRightEye: { corner1: 362, corner2: 263, top: 386, bottom: 374, iris: 473 },
+  imageLeftEye: { corner1: 33, corner2: 133, top: 159, bottom: 145, iris: [468, 469, 470, 471, 472] },
+  imageRightEye: { corner1: 362, corner2: 263, top: 386, bottom: 374, iris: [473, 474, 475, 476, 477] },
   noseTip: 1,
 };
 
-export const FEATURE_NAMES = ["u", "v", "open", "headX", "headY", "yaw", "pitch", "scale"];
+export const FEATURE_NAMES = ["u", "v", "open"];
 
 const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
 const dot2 = (a, b) => a.x * b.x + a.y * b.y;
 const len = a => Math.hypot(a.x, a.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
+/** Iris centre: the mean of MediaPipe's 5 iris points (centre + 4 on the rim) — less jitter than one point. */
+export function irisCentre(P, idx) {
+  let x = 0, y = 0;
+  for (const i of idx) { x += P[i].x; y += P[i].y; }
+  return { x: x / idx.length, y: y / idx.length };
+}
+
 /**
- * Iris position inside one eye, in the eye's own coordinate frame.
- * corner1 -> corner2 runs left-to-right in the image for BOTH eyes, so the
- * horizontal coordinate u has the same sign convention for each eye.
- *
- * Returns { u, v, open }:
- *   u    : iris offset along the eye axis, as a fraction of eye width (≈ -0.5..0.5)
- *   v    : iris offset perpendicular to the axis (down is positive), fraction of eye width
- *   open : lid aperture (bottom - top) / eye width — this changes when you look up/down
+ * Iris position inside one eye, in the eye's own frame. corner1 -> corner2 runs left-to-right
+ * in the image for BOTH eyes, so u has the same sign convention for each eye.
+ *   u    : iris offset along the eye axis, in eye widths (≈ -0.2..0.2)
+ *   v    : iris offset perpendicular to the axis (down is positive), in eye widths
+ *   open : lid aperture / eye width — drops when you look down, collapses when you blink
+ *   width: eye width in px
  */
 export function eyeCoords(P, eye) {
   const c1 = P[eye.corner1], c2 = P[eye.corner2];
   const axis = sub(c2, c1);
   const w = len(axis);
   const ex = { x: axis.x / w, y: axis.y / w };
-  const ey = { x: -ex.y, y: ex.x }; // ex rotated 90°, points "down" when ex points right
-  const d = sub(P[eye.iris], mid(c1, c2));
+  const ey = { x: -ex.y, y: ex.x };
+  const d = sub(irisCentre(P, eye.iris), mid(c1, c2));
   const lid = sub(P[eye.bottom], P[eye.top]);
-  return { u: dot2(d, ex) / w, v: dot2(d, ey) / w, open: dot2(lid, ey) / w };
+  return { u: dot2(d, ex) / w, v: dot2(d, ey) / w, open: dot2(lid, ey) / w, width: w };
 }
 
 /**
- * Feature vector from one frame of landmarks.
- * @param landmarks array of {x, y, z} normalised to [0,1] by image width/height
- * @param aspect    video width / height, used to put x and y in the same units
- * @returns number[] in the order of FEATURE_NAMES, or null if landmarks are missing
+ * Eye features measured in 3-D, in the head's own frame (needs a head pose).
+ *
+ * The iris sits ~1 cm in front of the eye corners, so in the 2-D image it APPEARS to slide
+ * relative to the corners whenever the head turns or moves sideways (parallax) — even if the
+ * eye itself doesn't move. To remove that, cast the camera ray through the observed iris pixel,
+ * intersect it with the plane (in the face model) where the iris normally sits, and measure the
+ * iris position there, relative to the model's (rigid, de-noised) eye corners.
+ *
+ * @param headPose a HeadPose with a model (headpose.js); @param pose its estimate for this frame
  */
-export function extractFeatures(landmarks, aspect = 4 / 3) {
+export function eyeFeatures3D(landmarks, headPose, pose) {
   if (!landmarks || landmarks.length < 478) return null;
-  // Square the coordinate system so angles and distances mean something.
-  const P = landmarks.map(p => ({ x: p.x * aspect, y: p.y }));
+  const { f, width, height, model } = headPose;
+  const { R, T } = pose;
+  const Rt = [[R[0][0], R[1][0], R[2][0]], [R[0][1], R[1][1], R[2][1]], [R[0][2], R[1][2], R[2][2]]];
+  const mul = (M, v) => [M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2], M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2], M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2]];
+  const RtT = mul(Rt, T);
+  /** Ray through pixel (u, v), intersected with the model-frame plane z = zPlane; returns model coords. */
+  const toModel = (u, v, zPlane) => {
+    const dir = mul(Rt, [(u - width / 2) / f, (v - height / 2) / f, 1]); // ray direction, model frame
+    const lam = (zPlane + RtT[2]) / dir[2];
+    return [lam * dir[0] - RtT[0], lam * dir[1] - RtT[1]];
+  };
+  const eyes = [LM.imageLeftEye, LM.imageRightEye].map(eye => {
+    const c1 = model[eye.corner1], c2 = model[eye.corner2];
+    const irisRef = eye.iris.reduce((a, i) => [a[0] + model[i][0] / 5, a[1] + model[i][1] / 5, a[2] + model[i][2] / 5], [0, 0, 0]);
+    const zPlane = irisRef[2];
+    const px = irisCentre(landmarks.map(p => ({ x: p.x * width, y: p.y * height })), eye.iris);
+    const I = toModel(px.x, px.y, zPlane);
+    const top = toModel(landmarks[eye.top].x * width, landmarks[eye.top].y * height, zPlane);
+    const bot = toModel(landmarks[eye.bottom].x * width, landmarks[eye.bottom].y * height, zPlane);
+    const ax = { x: c2[0] - c1[0], y: c2[1] - c1[1] };
+    const w = Math.hypot(ax.x, ax.y);
+    const ex = { x: ax.x / w, y: ax.y / w }, ey = { x: -ex.y, y: ex.x };
+    const d = { x: I[0] - (c1[0] + c2[0]) / 2, y: I[1] - (c1[1] + c2[1]) / 2 };
+    const lid = { x: bot[0] - top[0], y: bot[1] - top[1] };
+    return { u: dot2(d, ex) / w, v: dot2(d, ey) / w, open: dot2(lid, ey) / w, width: w };
+  });
+  const [left, right] = eyes;
+  return { f: [(left.u + right.u) / 2, (left.v + right.v) / 2, (left.open + right.open) / 2], left, right };
+}
 
-  const L = eyeCoords(P, LM.imageLeftEye);
-  const R = eyeCoords(P, LM.imageRightEye);
-
-  // Head geometry: midpoint between the eyes, inter-ocular distance, nose offset.
-  const lc = mid(P[LM.imageLeftEye.corner1], P[LM.imageLeftEye.corner2]);
-  const rc = mid(P[LM.imageRightEye.corner1], P[LM.imageRightEye.corner2]);
-  const eyeMid = mid(lc, rc);
-  const across = sub(rc, lc);
-  const iod = len(across); // shrinks as you move away from the camera
-  const ax = { x: across.x / iod, y: across.y / iod };
-  const ay = { x: -ax.y, y: ax.x };
-  const nose = sub(P[LM.noseTip], eyeMid);
-
-  return [
-    (L.u + R.u) / 2,          // u: horizontal eye rotation
-    (L.v + R.v) / 2,          // v: vertical eye rotation
-    (L.open + R.open) / 2,    // open: lid aperture (vertical gaze cue)
-    eyeMid.x,                 // headX: head position in frame
-    eyeMid.y,                 // headY
-    dot2(nose, ax) / iod,     // yaw proxy: nose shifts sideways when you turn
-    dot2(nose, ay) / iod,     // pitch proxy: nose moves up/down when you nod
-    iod,                      // scale: distance-to-camera proxy
-  ];
+/**
+ * Eye features for one frame, measured directly in the 2-D image (no head pose needed).
+ * @param landmarks [{x, y, z}] normalised to [0, 1] by the video width / height
+ * @param width,height video size in px (puts x and y in the same units)
+ * @returns { f: [u, v, open] (both eyes averaged), left, right } or null if no face
+ */
+export function eyeFeatures(landmarks, width, height) {
+  if (!landmarks || landmarks.length < 478) return null;
+  const P = landmarks.map(p => ({ x: p.x * width, y: p.y * height }));
+  const left = eyeCoords(P, LM.imageLeftEye);
+  const right = eyeCoords(P, LM.imageRightEye);
+  return {
+    f: [(left.u + right.u) / 2, (left.v + right.v) / 2, (left.open + right.open) / 2],
+    left,
+    right,
+  };
 }

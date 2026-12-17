@@ -1,11 +1,11 @@
-// Gaze "sources" produce a stream of feature vectors.
-//  - WebcamSource: real eye tracking with MediaPipe FaceLandmarker (runs locally, in the browser).
-//  - SimulatedSource: fake eyes driven by the mouse, so the whole pipeline
-//    (calibration, cross-validation, fixations, heatmap) can be demoed without a camera.
+// Landmark "sources" produce a stream of face landmarks (MediaPipe format, 478 points).
+//  - WebcamSource: real tracking with MediaPipe FaceLandmarker, running locally in the browser.
+//  - SimulatedSource: the synthetic face from simulator.js, whose eyes follow your mouse and
+//    whose head you can move with the keyboard — the full pipeline runs, no camera needed.
 //
-// Both call onFrame({ features, landmarks, t }) roughly 30 times a second.
+// Both call onFrame({ landmarks, t }) ~30 times a second and expose { width, height }.
 
-import { extractFeatures } from "./features.js";
+import { FaceSimulator } from "./simulator.js";
 
 const MP_VERSION = "1.4.0";
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -23,8 +23,9 @@ export class WebcamSource {
   async init(onStatus = () => {}) {
     onStatus("Requesting camera…");
     try {
+      // Higher resolution = more pixels across each iris = less jitter. Most laptop cameras do 720p.
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
         audio: false,
       });
     } catch (e) {
@@ -36,16 +37,14 @@ export class WebcamSource {
     }
     this.video.srcObject = this.stream;
     await this.video.play();
+    this.width = this.video.videoWidth;
+    this.height = this.video.videoHeight;
 
     onStatus("Loading face model (≈4 MB, first time only)…");
     try {
       const { FaceLandmarker, FilesetResolver } = await import(`${MP_BASE}/vision_bundle.mjs`);
       const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
-      const options = (delegate) => ({
-        baseOptions: { modelAssetPath: MODEL_URL, delegate },
-        runningMode: "VIDEO",
-        numFaces: 1,
-      });
+      const options = delegate => ({ baseOptions: { modelAssetPath: MODEL_URL, delegate }, runningMode: "VIDEO", numFaces: 1 });
       try {
         this.landmarker = await FaceLandmarker.createFromOptions(fileset, options("GPU"));
       } catch {
@@ -59,7 +58,6 @@ export class WebcamSource {
   }
 
   start(onFrame) {
-    this.onFrame = onFrame;
     this.running = true;
     let lastVideoTime = -1;
     const tick = () => {
@@ -69,9 +67,7 @@ export class WebcamSource {
         lastVideoTime = v.currentTime;
         const t = performance.now();
         const res = this.landmarker.detectForVideo(v, t);
-        const landmarks = res.faceLandmarks?.[0] ?? null;
-        const features = landmarks ? extractFeatures(landmarks, v.videoWidth / v.videoHeight) : null;
-        this.onFrame({ features, landmarks, t });
+        onFrame({ landmarks: res.faceLandmarks?.[0] ?? null, t });
       }
       requestAnimationFrame(tick);
     };
@@ -85,49 +81,57 @@ export class WebcamSource {
 }
 
 /**
- * Simulated eyes. The "true" gaze point is the mouse, except during calibration,
- * when the app calls lookAt(dot) because a real user would be staring at the dot.
- * Features are a non-linear, noisy function of the gaze point, with the occasional blink,
- * so calibration has real work to do (and the outlier trimming gets exercised).
+ * The simulated face. Its eyes look at the mouse (or at the calibration dot, via lookAt), and
+ * the head can be moved: arrow keys slide it, W/S lean in/back, A/D turn, R/F nod, 0 resets.
  */
 export class SimulatedSource {
-  constructor() {
+  /** @param toCamera (page point {x, y}) -> camera-space [x, y, z] in cm */
+  constructor(toCamera) {
     this.kind = "simulated";
+    this.toCamera = toCamera;
+    this.sim = new FaceSimulator({ seed: (Math.random() * 1e9) | 0, kappaDeg: [4 + 2 * Math.random(), 1 + Math.random()] });
+    this.width = this.sim.width;
+    this.height = this.sim.height;
+    this.rest = { x: 0, y: 7, z: 60, yaw: 0, pitch: 0, roll: 0 };
+    this.offset = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+    this.sway = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
     this.mouse = { x: innerWidth / 2, y: innerHeight / 2 };
     this.target = null;
     addEventListener("pointermove", e => (this.mouse = { x: e.clientX, y: e.clientY }));
+    addEventListener("keydown", e => this.key(e));
+  }
+
+  key(e) {
+    if (e.target.closest?.("input, select, textarea")) return;
+    const o = this.offset, step = { ArrowLeft: ["x", -1], ArrowRight: ["x", 1], ArrowUp: ["y", -1], ArrowDown: ["y", 1], w: ["z", -2], s: ["z", 2], a: ["yaw", -2], d: ["yaw", 2], r: ["pitch", 2], f: ["pitch", -2] }[e.key];
+    if (step) { o[step[0]] += step[1]; e.preventDefault(); }
+    if (e.key === "0") Object.keys(o).forEach(k => (o[k] = 0));
+  }
+
+  /** Current head pose: rest + keyboard offset + a little natural sway. */
+  headPose() {
+    const h = {};
+    for (const k of Object.keys(this.rest)) {
+      this.sway[k] = 0.97 * this.sway[k] + (k.length > 1 ? 0.08 : 0.04) * this.sim.rng.gauss();
+      h[k] = this.rest[k] + this.offset[k] + this.sway[k];
+    }
+    return h;
   }
 
   async init(onStatus = () => {}) {
-    onStatus("Ready (simulated eyes follow your mouse)");
+    onStatus("Ready (simulated face)");
   }
 
   lookAt(point) {
     this.target = point;
   }
 
-  static gauss() {
-    return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random());
-  }
-
-  /** The made-up eye: maps a screen point to features. Unknown to the calibration code. */
-  static eye({ x, y }, noise = 0.006) {
-    const g = SimulatedSource.gauss;
-    const a = x / innerWidth - 0.5, b = y / innerHeight - 0.5;
-    return [
-      0.28 * Math.sin(1.1 * a) + 0.03 * b * a + noise * g(),
-      0.18 * Math.sin(b) + 0.02 * a * a + noise * g(),
-      0.24 - 0.06 * b + noise * g(),
-      0.62 + 0.002 * g(), 0.41 + 0.002 * g(), 0.01 * g(), 0.01 * g(), 0.21,
-    ];
-  }
-
   start(onFrame) {
+    const t0 = performance.now();
     this.timer = setInterval(() => {
-      const p = this.target ?? this.mouse;
-      let features = SimulatedSource.eye(p);
-      if (Math.random() < 0.03) features = features.map((v, i) => (i < 2 ? v + 0.3 * SimulatedSource.gauss() : v)); // blink
-      onFrame({ features, landmarks: null, t: performance.now() });
+      const t = performance.now();
+      const gaze = this.toCamera(this.target ?? this.mouse);
+      onFrame({ landmarks: this.sim.render(this.headPose(), gaze, (t - t0) / 1000), t });
     }, 33);
   }
 
