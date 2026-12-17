@@ -1,0 +1,12 @@
+{
+  "name": "gaze-heatmap",
+  "version": "1.0.0",
+  "description": "Webcam eye tracking in the browser: calibration by ridge regression, fixation detection and reading heatmaps.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test",
+    "serve": "python3 -m http.server 8000"
+  },
+  "license": "MIT"
+}

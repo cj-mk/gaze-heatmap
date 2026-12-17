@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gaze Heatmap — webcam eye tracking in the browser</title>
+  <meta name="description" content="Calibrate a webcam eye tracker in your browser, read a passage, and see a heatmap of where your eyes went. Nothing leaves your device." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E👁%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 1. Intro -->
+  <section id="intro" class="screen active" aria-labelledby="intro-title">
+    <div class="card">
+      <p class="eyebrow">Webcam eye tracking · runs entirely in your browser</p>
+      <h1 id="intro-title">Gaze Heatmap</h1>
+      <p class="lede">Look at nine dots to calibrate, read a short passage, then see a heatmap of where your eyes actually went — fixations, re-reads and all.</p>
+      <ul class="tips">
+        <li>Sit about an arm's length from the screen, face evenly lit (no bright window behind you).</li>
+        <li>Keep your head still during calibration and reading — move only your eyes.</li>
+        <li><strong>Privacy:</strong> video is processed on your device and never uploaded. Nothing is stored.</li>
+      </ul>
+      <div class="actions">
+        <button id="btn-webcam" class="primary">Start with webcam</button>
+        <button id="btn-sim">Try without a camera (simulated)</button>
+      </div>
+      <p id="intro-status" class="status" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- 2. Camera check (webcam mode only) -->
+  <section id="setup" class="screen" aria-labelledby="setup-title">
+    <div class="card">
+      <h2 id="setup-title">Camera check</h2>
+      <div class="preview">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay" aria-label="Detected eye landmarks"></canvas>
+      </div>
+      <p id="face-status" class="status" role="status" aria-live="polite">Looking for your face…</p>
+      <div class="actions">
+        <button id="btn-calibrate" class="primary" disabled>Begin calibration</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Calibration -->
+  <section id="calib" class="screen fullscreen" aria-label="Calibration">
+    <div id="calib-msg" class="calib-msg">Follow the dot with your eyes. Keep your head still.</div>
+    <div id="dot" class="dot" aria-hidden="true"></div>
+    <div id="calib-progress" class="calib-progress" aria-live="polite"></div>
+  </section>
+
+  <!-- 4. Accuracy report -->
+  <section id="report" class="screen" aria-labelledby="report-title">
+    <div class="card wide">
+      <h2 id="report-title">Calibration accuracy</h2>
+      <div class="report-grid">
+        <canvas id="cv-canvas" aria-label="Cross-validation: each target and where the model predicted it when that target was held out"></canvas>
+        <dl id="cv-stats" class="stats"></dl>
+      </div>
+      <p class="hint">Each circle is a calibration dot. The cross shows where the model put your gaze for that dot <em>when it was left out of training</em> — an honest estimate of accuracy elsewhere on screen.</p>
+      <label class="toggle"><input type="checkbox" id="live-dot" /> Show live gaze dot (look around to test it)</label>
+      <div class="actions">
+        <button id="btn-recal">Recalibrate</button>
+        <button id="btn-read" class="primary">Start reading test</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 + 6. Reading test and heatmap share the same article so coordinates line up -->
+  <section id="reader" class="screen" aria-label="Reading test">
+    <div class="reader-bar">
+      <span id="reader-instructions">Read the passage at your normal pace. Press <kbd>Space</kbd> or click Done when finished.</span>
+      <label class="toggle small"><input type="checkbox" id="reader-dot" /> show gaze dot</label>
+      <button id="btn-done" class="primary">Done</button>
+    </div>
+    <div class="article-wrap">
+      <article id="article">
+        <h2>How your eyes really read</h2>
+        <p>It feels as if your eyes slide smoothly along each line, but they don't. Reading is a series of quick jumps called saccades, each lasting a few hundredths of a second, separated by short pauses called fixations. Almost all of the information you take in arrives during those pauses; while the eye is moving, the brain largely ignores the blurred input.</p>
+        <p>A typical fixation lasts around a quarter of a second, and a typical jump covers seven or eight letters. Short, predictable words such as "the" are often skipped completely, while long or unusual words attract longer looks. Roughly one jump in seven goes backwards: a regression, where the reader returns to something they did not fully take in the first time.</p>
+        <p>At the end of each line the eye makes a long return sweep to the start of the next, and often lands slightly short, needing a small correction. Because of all this, a heatmap of a careful reader looks less like a highlighter stroke and more like a string of beads, with the brightest beads sitting on the words that made the reader work hardest.</p>
+      </article>
+      <canvas id="heat" aria-hidden="true"></canvas>
+    </div>
+    <div id="results" class="results" hidden>
+      <dl id="read-stats" class="stats"></dl>
+      <div class="layer-toggles" role="group" aria-label="Layers">
+        <label class="toggle"><input type="checkbox" id="show-heat" checked /> heatmap</label>
+        <label class="toggle"><input type="checkbox" id="show-fix" /> fixations</label>
+        <label class="toggle"><input type="checkbox" id="show-path" /> scanpath</label>
+      </div>
+      <div class="actions">
+        <button id="btn-download">Download gaze data (JSON)</button>
+        <button id="btn-again">Read again</button>
+        <button id="btn-recal2">Recalibrate</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="gaze-dot" class="gaze-dot" hidden aria-hidden="true"></div>
+
+  <footer class="footer">
+    <a href="https://github.com/cj-mk/gaze-heatmap">Source on GitHub</a> · built with Claude Code
+  </footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
